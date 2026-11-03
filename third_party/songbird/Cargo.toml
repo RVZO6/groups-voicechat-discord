@@ -374,3 +374,10 @@ features = [
     "rt-multi-thread",
     "test-util",
 ]
+
+# PATCH(voicechat-discord): upstream 0.6.0 has an unused import in driver/scheduler/idle.rs.
+# Registry crates get their lints capped; this vendored path copy doesn't, so silence it here
+# instead of editing upstream source.
+[lints.rust]
+unused_imports = "allow"
+
