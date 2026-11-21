@@ -29,6 +29,9 @@ public final class DiscordBot {
     // Discord connection and bridging logic
     private final long categoryId;
     private volatile long ptr;
+    // Native calls hold the read lock, free() the write lock: a call that runs on
+    // another thread can never see a freed or zeroed pointer (that segfaults the JVM).
+    private final java.util.concurrent.locks.ReentrantReadWriteLock nativeLock = new java.util.concurrent.locks.ReentrantReadWriteLock();
 
     // Store the Discord voice channel ID for this group
     private volatile Long discordChannelId = null;
@@ -59,6 +62,27 @@ public final class DiscordBot {
         return lifecycleLock;
     }
 
+    @FunctionalInterface
+    private interface NativeCall<T> {
+        T call(long ptr) throws Throwable;
+    }
+
+    /**
+     * Runs a native call with the live bot pointer while holding off free().
+     * Returns {@code ifFreed} without calling if the bot is already freed.
+     * Every native call except _new/_free must go through here.
+     */
+    private <T> T withPtr(T ifFreed, NativeCall<T> call) throws Throwable {
+        nativeLock.readLock().lock();
+        try {
+            long p = ptr;
+            if (freed || p == 0) return ifFreed;
+            return call.call(p);
+        } finally {
+            nativeLock.readLock().unlock();
+        }
+    }
+
     private native long _new(String token, long categoryId);
 
     public DiscordBot(String token, long categoryId) {
@@ -81,7 +105,7 @@ public final class DiscordBot {
         new Thread(() -> {
             try {
                 String initialName = groupName;
-                long channelId = _createDiscordVoiceChannel(ptr, initialName);
+                long channelId = withPtr(0L, p -> _createDiscordVoiceChannel(p, initialName));
                 if (channelId != 0L) {
                     this.discordChannelId = channelId;
                     platform.debug("Created Discord voice channel '" + initialName + "' with vcid=" + channelId);
@@ -128,7 +152,7 @@ public final class DiscordBot {
         platform.debug("Deleting Discord voice channel with vcid=" + channelIdToDelete);
         deleteThread = new Thread(() -> {
             try {
-                _deleteDiscordVoiceChannel(ptr);
+                withPtr(null, p -> { _deleteDiscordVoiceChannel(p); return null; });
                 platform.debug("Deleted Discord voice channel with vcid=" + channelIdToDelete);
             } catch (Throwable t) {
                 platform.error("Exception while deleting Discord voice channel with vcid=" + channelIdToDelete, t);
@@ -181,7 +205,7 @@ public final class DiscordBot {
         String newName = "[" + playerCount + " " + playerWord + "] " + groupName;
         new Thread(() -> {
             try {
-                _updateDiscordVoiceChannelName(ptr, newName);
+                withPtr(null, p -> { _updateDiscordVoiceChannelName(p, newName); return null; });
                 platform.debug("Updated Discord voice channel name to '" + newName + "' for vcid=" + channelIdToUpdate);
             } catch (Throwable t) {
                 platform.error("Exception while updating Discord voice channel name for vcid=" + channelIdToUpdate, t);
@@ -211,7 +235,7 @@ public final class DiscordBot {
             return;
         }
         try {
-            _setManagedDiscordVoiceChannel(ptr, channelId);
+            withPtr(null, p -> { _setManagedDiscordVoiceChannel(p, channelId); return null; });
             this.discordChannelId = channelId;
             platform.debug("Set managed Discord voice channel to vcid=" + channelId);
         } catch (Throwable t) {
@@ -255,7 +279,7 @@ public final class DiscordBot {
                             processBatchedEdits();
                         }
                     } else {
-                        long messageId = _sendDiscordTextMessageWithId(ptr, message);
+                        long messageId = withPtr(0L, p -> _sendDiscordTextMessageWithId(p, message));
                         
                         if (messageId != 0) {
                             if (isJoinLeaveMessage) {
@@ -296,7 +320,9 @@ public final class DiscordBot {
                     batchedContent.append("\n").append(edit);
                 }
                 
-                _editDiscordTextMessageAppend(ptr, lastDiscordMessageId, batchedContent.toString());
+                final long messageId = lastDiscordMessageId;
+                final String content = batchedContent.toString();
+                withPtr(null, p -> { _editDiscordTextMessageAppend(p, messageId, content); return null; });
                 lastMessageEditCount++;
             }
         } catch (InterruptedException ignored) {
@@ -339,7 +365,7 @@ public final class DiscordBot {
             discordAudioThread = new Thread(() -> {
                 while (token.get() && !freed) {
                     try {
-                        Object result = _blockForSpeakingBufferOpusData(ptr);
+                        Object result = withPtr(null, p -> _blockForSpeakingBufferOpusData(p));
                         if (!token.get() || freed) break;
 
                         if (result instanceof byte[][][] userPackets && userPackets.length > 0) {
@@ -507,7 +533,12 @@ public final class DiscordBot {
             platform.warn("Attempted to check isStarted after bot was freed or ptr was invalid");
             return false;
         }
-        return _isStarted(ptr);
+        try {
+            return withPtr(false, p -> _isStarted(p));
+        } catch (Throwable e) {
+            platform.error("Failed to check isStarted (vcid=" + discordChannelId + ")", e);
+            return false;
+        }
     }
 
     private native void _logIn(long ptr) throws Throwable;
@@ -518,7 +549,7 @@ public final class DiscordBot {
             return false;
         }
         try {
-            _logIn(ptr);
+            withPtr(null, p -> { _logIn(p); return null; });
             platform.debug("Logged into the bot (vcid=" + discordChannelId + ")");
             return true;
         } catch (Throwable e) {
@@ -539,7 +570,7 @@ public final class DiscordBot {
             return false;
         }
         try {
-            String vcName = _start(ptr);
+            String vcName = withPtr(null, p -> _start(p));
             if (vcName == null || vcName.equals("<panic>") || vcName.equals("<error>") || vcName.equals("<null pointer error>")) {
                 platform.error("Failed to start voice connection for bot (vcid=" + discordChannelId + "). Check Rust logs for details. Returned: " + vcName);
                 return false;
@@ -572,7 +603,7 @@ public final class DiscordBot {
             if (deleteChannel) {
                 deleteDiscordVoiceChannelAsync(() -> {
                     try {
-                        _stop(ptr);
+                        withPtr(null, p -> { _stop(p); return null; });
                     } catch (Throwable e) {
                         platform.error("Failed to stop bot (vcid=" + discordChannelId + "). Check Rust logs for details.", e);
                     }
@@ -580,7 +611,7 @@ public final class DiscordBot {
                 });
             } else {
                 try {
-                    _stop(ptr);
+                    withPtr(null, p -> { _stop(p); return null; });
                 } catch (Throwable e) {
                     platform.error("Failed to stop bot (vcid=" + discordChannelId + "). Check Rust logs for details.", e);
                 }
@@ -603,10 +634,40 @@ public final class DiscordBot {
             pendingEdits.clear();
             editInProgress = false;
         }
-        if (ptr != 0) {
-            _free(ptr);
-            ptr = 0;
+        boolean locked = false;
+        try {
+            locked = nativeLock.writeLock().tryLock(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
+        if (locked) {
+            try {
+                freeNativeLocked();
+            } finally {
+                nativeLock.writeLock().unlock();
+            }
+            return;
+        }
+        // A slow native call (e.g. a rate-limited Discord request) is still running.
+        // Never free under it, and never block shutdown on it: free once it returns.
+        platform.warn("A native call is still running for bot (vcid=" + discordChannelId + "); freeing it once that call returns.");
+        Thread deferred = new Thread(() -> {
+            nativeLock.writeLock().lock();
+            try {
+                freeNativeLocked();
+            } finally {
+                nativeLock.writeLock().unlock();
+            }
+        }, "DiscordBotDeferredFreeThread");
+        deferred.setDaemon(true);
+        deferred.start();
+    }
+
+    /** Must hold the write lock of nativeLock. */
+    private void freeNativeLocked() {
+        long p = ptr;
+        ptr = 0;
+        if (p != 0) _free(p);
     }
 
     private native void _addAudioToHearingBuffer(long ptr, byte[] groupIdBytes, byte[] rawOpusData, long sequenceNumber);
@@ -678,7 +739,11 @@ public final class DiscordBot {
         byte[] playerIdBytes = uuidToBytes(playerId);
         byte[] opusData = packet.getOpusEncodedData();
         long sequenceNumber = packet.getSequenceNumber();
-        _addAudioToHearingBuffer(ptr, playerIdBytes, opusData, sequenceNumber);
+        try {
+            withPtr(null, p -> { _addAudioToHearingBuffer(p, playerIdBytes, opusData, sequenceNumber); return null; });
+        } catch (Throwable t) {
+            platform.error("Failed to forward group audio to Discord (vcid=" + discordChannelId + ")", t);
+        }
     }
 
     /**
@@ -704,7 +769,7 @@ public final class DiscordBot {
             return;
         }
         try {
-            _disconnect(ptr);
+            withPtr(null, p -> { _disconnect(p); return null; });
             platform.debug("Disconnected Discord bot (vcid=" + discordChannelId + ") from voice channel (without deleting). ");
         } catch (Throwable e) {
             platform.error("Failed to disconnect Discord bot (vcid=" + discordChannelId + "). Check Rust logs for details.", e);

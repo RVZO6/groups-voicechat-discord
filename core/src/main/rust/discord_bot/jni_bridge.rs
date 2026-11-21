@@ -44,9 +44,13 @@ fn guarded<T>(function: &str, ptr: jlong, on_panic: T, body: impl FnOnce() -> T)
 /// own reference (released only by `_free`), so dropping this one on any return
 /// path, including a caught panic, can never free the bot.
 ///
+/// A null `ptr` panics (caught by `guarded`, so the call is logged and skipped)
+/// instead of dereferencing address -16 and segfaulting the JVM.
+///
 /// # Safety
 /// `ptr` must come from `_new` and not have been passed to `_free` yet.
 unsafe fn bot_ref(ptr: jlong) -> Arc<DiscordBot> {
+    assert!(ptr != 0, "null DiscordBot pointer (bot already freed)");
     let raw = ptr as *const DiscordBot;
     Arc::increment_strong_count(raw);
     Arc::from_raw(raw)
@@ -171,6 +175,9 @@ pub extern "system" fn Java_dev_amsam0_voicechatdiscord_DiscordBot__1free(
     ptr: jlong,
 ) {
     guarded("DiscordBot__1free", ptr, (), || {
+        if ptr == 0 {
+            return;
+        }
         // Takes over Java's reference: dropped at the end of this closure.
         let bot = unsafe { Arc::from_raw(ptr as *const DiscordBot) };
         super::BOT_REGISTRY.remove(&(ptr as usize));
