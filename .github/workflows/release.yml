@@ -9,15 +9,19 @@ jobs:
   natives:
     strategy:
       matrix:
-        os: [ubuntu-22.04, windows-latest]
-        arch: [x86_64]
         include:
           - os: ubuntu-22.04
+            arch: x86_64
             triple: unknown-linux-gnu
             filename: libvoicechat_discord.so
-            pre-install: sudo apt-get update -y #&& sudo apt-get install -y curl
-            #container: debian:buster
+            pre-install: sudo apt-get update -y
+          - os: ubuntu-22.04-arm
+            arch: aarch64
+            triple: unknown-linux-gnu
+            filename: libvoicechat_discord.so
+            pre-install: sudo apt-get update -y
           - os: windows-latest
+            arch: x86_64
             triple: pc-windows-gnu
             filename: voicechat_discord.dll
 
@@ -69,6 +73,12 @@ jobs:
         with:
           name: natives-x86_64-unknown-linux-gnu
           path: core/src/main/resources/natives/linux-x64/
+
+      - name: Download linux-aarch64
+        uses: actions/download-artifact@v8
+        with:
+          name: natives-aarch64-unknown-linux-gnu
+          path: core/src/main/resources/natives/linux-aarch64/
 
       - name: Download windows-x64
         uses: actions/download-artifact@v8

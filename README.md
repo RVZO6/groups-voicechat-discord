@@ -12,6 +12,28 @@ Simple Voice Chat Discord Bridge is a server-side plugin for Paper/Purpur that c
 - Real-time Opus audio processing with jitter buffering
 - Text chat integration between Discord and Minecraft
 
+## Changes in this fork
+
+This fork is based on [Carter4242/groups-voicechat-discord](https://github.com/Carter4242/groups-voicechat-discord). It adds:
+
+- **Several permanent bridges.** Each fixed Discord voice channel can have its own matching Minecraft group. Use `permanent_bridges` in `config.yml`. The old `permanent_discord_channel_*` and `permanent_mc_group_name` keys still work when `permanent_bridges` is absent.
+- **Live player labels.** Discord channel names update when players join or leave, for example `[2 Players] General — Alice, Bob`.
+- **ARM64 Linux support.** The jar contains natives for Linux x64, Linux ARM64 (`aarch64`), and Windows x64.
+
+Each permanent bridge uses one bot all the time. Add more bot tokens than permanent bridges if you also want temporary groups.
+
+```yaml
+permanent_bridges:
+  - discord_channel_id: 111111111111111111
+    discord_channel_name: Voice 1
+    mc_group_name: Voice 1
+  - discord_channel_id: 222222222222222222
+    discord_channel_name: Voice 2
+    mc_group_name: Voice 2
+```
+
+The jar is built by GitHub Actions. Open the latest successful run of "Build and publish stable release" under the Actions tab and download the `voicechat-discord-final-jar` artifact.
+
 # Setup
 
 ## Requirements
