@@ -300,7 +300,7 @@ public final class SubCommands {
 
             // clearBots() wiped all group<->bot links; re-establish the permanent
             // bridge (it otherwise only happens on server start).
-            GroupManager.ensurePermanentGroup();
+            GroupManager.ensurePermanentGroups();
 
             platform.sendMessage(
                     sender,

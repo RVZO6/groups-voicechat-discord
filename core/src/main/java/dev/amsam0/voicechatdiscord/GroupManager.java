@@ -23,7 +23,7 @@ import static dev.amsam0.voicechatdiscord.Core.platform;
 
 public final class GroupManager {
     private static final Object permanentGroupInitLock = new Object();
-    private static volatile UUID permanentGroupId = null;
+    private static final Map<UUID, Core.PermanentBridge> permanentGroupConfigs = new ConcurrentHashMap<>();
 
     // Discord userId -> current channelId
     public static final Map<Long, Long> discordUserChannelMap = new ConcurrentHashMap<>();
@@ -72,19 +72,24 @@ public final class GroupManager {
     }
 
     public static boolean isPermanentGroup(UUID groupId) {
-        return groupId != null && groupId.equals(permanentGroupId);
+        return groupId != null && permanentGroupConfigs.containsKey(groupId);
+    }
+
+    private static Core.PermanentBridge getPermanentBridge(UUID groupId) {
+        return groupId == null ? null : permanentGroupConfigs.get(groupId);
     }
 
     private static boolean isConfiguredPermanentGroup(Group group) {
         return group != null
-            && Core.permanentMcGroupName.equals(group.getName())
+            && Core.getPermanentBridgeForGroupName(group.getName()) != null
             && !group.hasPassword()
             && group.isPersistent()
             && group.getType() == Group.Type.OPEN;
     }
 
     private static String getDiscordChannelBaseName(UUID groupId, String fallbackName) {
-        return isPermanentGroup(groupId) ? Core.permanentDiscordChannelName : fallbackName;
+        Core.PermanentBridge bridge = getPermanentBridge(groupId);
+        return bridge != null ? bridge.discordChannelName : fallbackName;
     }
 
     private static DiscordBot findAvailableBot() {
@@ -120,7 +125,9 @@ public final class GroupManager {
 
         String baseName;
         if (permanent) {
-            baseName = Core.permanentDiscordChannelName;
+            Core.PermanentBridge bridge = getPermanentBridge(groupId);
+            if (bridge == null) return;
+            baseName = bridge.discordChannelName;
         } else {
             Group group = Core.api.getGroup(groupId);
             if (group == null) return;
@@ -139,8 +146,9 @@ public final class GroupManager {
     public static void updatePermanentChannelNameForShutdown(DiscordBot bot) {
         if (bot == null) return;
         UUID groupId = getGroupIdForBot(bot);
-        if (!isPermanentGroup(groupId)) return;
-        bot.updateDiscordVoiceChannelNameAsync(0, Core.permanentDiscordChannelName);
+        Core.PermanentBridge bridge = getPermanentBridge(groupId);
+        if (bridge == null) return;
+        bot.updateDiscordVoiceChannelNameAsync(0, bridge.discordChannelName);
         lastPlayerCounts.put(groupId, 0);
     }
 
@@ -193,7 +201,7 @@ public final class GroupManager {
         }
     }
 
-    private static void startPermanentGroupBridge(Group group) {
+    private static void startPermanentGroupBridge(Group group, Core.PermanentBridge bridge) {
         UUID groupId = group.getId();
         synchronized (permanentGroupInitLock) {
             if (groupBotMap.containsKey(groupId) || pendingGroupCreations.containsKey(groupId)) {
@@ -209,7 +217,7 @@ public final class GroupManager {
                 bot.getLifecycleLock().lock();
                 try {
                     if (bot.logIn()) {
-                        long permanentChannelId = Core.permanentDiscordChannelId;
+                        long permanentChannelId = bridge.discordChannelId;
                         if (permanentChannelId <= 0L) {
                             platform.error("Cannot start permanent group bridge: permanent_discord_channel_id is invalid (" + permanentChannelId + ")");
                             pendingGroupCreations.remove(groupId);
@@ -235,7 +243,7 @@ public final class GroupManager {
 
                         groupPlayerMap.putIfAbsent(groupId, new CopyOnWriteArrayList<>());
                         groupBotMap.put(groupId, bot);
-                        platform.info("Linked permanent group " + group.getName() + " (" + groupId + ") to Discord channel " + Core.permanentDiscordChannelId + "; bot will join voice when players are in the group.");
+                        platform.info("Linked permanent group " + group.getName() + " (" + groupId + ") to Discord channel " + bridge.discordChannelId + "; bot will join voice when players are in the group.");
                     } else {
                         platform.error("Failed to login to Discord for permanent group " + group.getName() + " (" + groupId + ")");
                         pendingGroupCreations.remove(groupId);
@@ -251,16 +259,22 @@ public final class GroupManager {
         }
     }
 
-    public static void ensurePermanentGroup() {
+    public static void ensurePermanentGroups() {
         if (Core.api == null) {
             platform.debug("Skipping permanent group initialization: VoiceChat API not ready yet.");
             return;
         }
 
+        for (Core.PermanentBridge bridge : Core.permanentBridges) {
+            ensurePermanentGroup(bridge);
+        }
+    }
+
+    private static void ensurePermanentGroup(Core.PermanentBridge bridge) {
         Group permanentGroup = null;
         Group wrongTypeGroup = null;
         for (Group group : Core.api.getGroups()) {
-            if (Core.permanentMcGroupName.equals(group.getName())) {
+            if (bridge.mcGroupName.equals(group.getName())) {
                 if (isConfiguredPermanentGroup(group)) {
                     permanentGroup = group;
                     break;
@@ -270,27 +284,27 @@ public final class GroupManager {
         }
 
         if (permanentGroup == null && wrongTypeGroup != null) {
-            platform.warn("Found group named '" + Core.permanentMcGroupName + "' but it is not OPEN+persistent+no-password. Creating the required permanent group.");
+            platform.warn("Found group named '" + bridge.mcGroupName + "' but it is not OPEN+persistent+no-password. Creating the required permanent group.");
         }
 
         if (permanentGroup == null) {
             try {
                 permanentGroup = Core.api.groupBuilder()
-                    .setName(Core.permanentMcGroupName)
+                    .setName(bridge.mcGroupName)
                     .setPassword(null)
                     .setPersistent(true)
                     .setType(Group.Type.OPEN)
                     .build();
-                platform.info("Created permanent voicechat group '" + Core.permanentMcGroupName + "' (" + permanentGroup.getId() + ")");
+                platform.info("Created permanent voicechat group '" + bridge.mcGroupName + "' (" + permanentGroup.getId() + ")");
             } catch (Throwable t) {
-                platform.error("Failed to create permanent voicechat group '" + Core.permanentMcGroupName + "'", t);
+                platform.error("Failed to create permanent voicechat group '" + bridge.mcGroupName + "'", t);
                 return;
             }
         }
 
-        permanentGroupId = permanentGroup.getId();
-        groupPlayerMap.putIfAbsent(permanentGroupId, new CopyOnWriteArrayList<>());
-        startPermanentGroupBridge(permanentGroup);
+        permanentGroupConfigs.put(permanentGroup.getId(), bridge);
+        groupPlayerMap.putIfAbsent(permanentGroup.getId(), new CopyOnWriteArrayList<>());
+        startPermanentGroupBridge(permanentGroup, bridge);
     }
 
     /**
@@ -488,7 +502,7 @@ public final class GroupManager {
             removedBeforeCreation.clear();
         }
         lastPlayerCounts.clear();
-        permanentGroupId = null;
+        permanentGroupConfigs.clear();
     }
 
     private static void handlePlayerJoin(Group group, ServerPlayer player, VoicechatConnection connection, DiscordBot bot, int playerCount) {
@@ -630,10 +644,11 @@ public final class GroupManager {
         Group group = event.getGroup();
         UUID groupId = group.getId();
 
-        if (isConfiguredPermanentGroup(group)) {
-            permanentGroupId = groupId;
+        Core.PermanentBridge bridge = Core.getPermanentBridgeForGroupName(group.getName());
+        if (bridge != null && isConfiguredPermanentGroup(group)) {
+            permanentGroupConfigs.put(groupId, bridge);
             groupPlayerMap.putIfAbsent(groupId, new CopyOnWriteArrayList<>());
-            startPermanentGroupBridge(group);
+            startPermanentGroupBridge(group, bridge);
             return;
         }
 
@@ -779,9 +794,7 @@ public final class GroupManager {
 
         groupPlayerMap.remove(groupId);
         groupOwnerMap.remove(groupId);
-        if (permanent) {
-            permanentGroupId = null;
-        }
+        permanentGroupConfigs.remove(groupId);
     }
 
     private static void removePlayerFromGroup(UUID groupId, UUID playerUuid, String playerName) {
