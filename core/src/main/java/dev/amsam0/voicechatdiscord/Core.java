@@ -27,6 +27,19 @@ public final class Core {
 
     public static ArrayList<DiscordBot> bots = new ArrayList<>();
     public static int debugLevel = 0;
+    public static final class PermanentBridge {
+        public final long discordChannelId;
+        public final String discordChannelName;
+        public final String mcGroupName;
+
+        public PermanentBridge(long discordChannelId, String discordChannelName, String mcGroupName) {
+            this.discordChannelId = discordChannelId;
+            this.discordChannelName = discordChannelName;
+            this.mcGroupName = mcGroupName;
+        }
+    }
+
+    public static final List<PermanentBridge> permanentBridges = new ArrayList<>();
     public static long permanentDiscordChannelId = 0;
     public static String permanentDiscordChannelName = "MC General";
     public static String permanentMcGroupName = "General";
@@ -93,6 +106,13 @@ public final class Core {
                 "",
                 "# Permanent Discord VC bridge settings.",
                 "# This channel is reused on every server start and never deleted by the plugin.",
+                "# For multiple fixed bridges, use permanent_bridges instead.",
+                "permanent_bridges:",
+                "  - discord_channel_id: 0000000000000000000",
+                "    discord_channel_name: MC General",
+                "    mc_group_name: General",
+                "",
+                "# Legacy single-bridge settings (used when permanent_bridges is absent).",
                 "permanent_discord_channel_id: 0000000000000000000",
                 "permanent_discord_channel_name: MC General",
                 "permanent_mc_group_name: General",
@@ -214,11 +234,50 @@ public final class Core {
             platform.error("permanent_mc_group_name must be a string. Using previous value '" + permanentMcGroupName + "'");
         }
 
-        platform.info("Permanent bridge: group '" + permanentMcGroupName + "' <-> channel '" + permanentDiscordChannelName + "' (" + permanentDiscordChannelId + ")");
+        permanentBridges.clear();
+        Object permanentBridgesObj = config.getList("permanent_bridges");
+        if (permanentBridgesObj instanceof List<?> list) {
+            for (Object entry : list) {
+                if (!(entry instanceof LinkedHashMap<?, ?> map)) continue;
+                long channelId = parseLong(map.get("discord_channel_id"));
+                String channelName = stringValue(map.get("discord_channel_name"));
+                String groupName = stringValue(map.get("mc_group_name"));
+                if (channelId > 0 && !channelName.isBlank() && !groupName.isBlank()) {
+                    permanentBridges.add(new PermanentBridge(channelId, channelName, groupName));
+                }
+            }
+        }
+        if (permanentBridges.isEmpty() && permanentDiscordChannelId > 0
+                && !permanentDiscordChannelName.isBlank() && !permanentMcGroupName.isBlank()) {
+            permanentBridges.add(new PermanentBridge(permanentDiscordChannelId, permanentDiscordChannelName, permanentMcGroupName));
+        }
+        for (PermanentBridge bridge : permanentBridges) {
+            platform.info("Permanent bridge: group '" + bridge.mcGroupName + "' <-> channel '" + bridge.discordChannelName + "' (" + bridge.discordChannelId + ")");
+        }
 
         debugLevel = config.getInt("debug_level", 0);
         if (debugLevel > 0) platform.info("Debug level has been set to " + debugLevel);
         setDebugLevel(debugLevel);
+    }
+
+    private static long parseLong(Object value) {
+        if (value instanceof Number n) return n.longValue();
+        if (value instanceof String s) {
+            try { return Long.parseLong(s.trim()); } catch (NumberFormatException ignored) {}
+        }
+        return 0L;
+    }
+
+    private static String stringValue(Object value) {
+        return value instanceof String s ? s.trim() : "";
+    }
+
+    public static PermanentBridge getPermanentBridgeForGroupName(String groupName) {
+        if (groupName == null) return null;
+        for (PermanentBridge bridge : permanentBridges) {
+            if (bridge.mcGroupName.equals(groupName)) return bridge;
+        }
+        return null;
     }
 
     /**
