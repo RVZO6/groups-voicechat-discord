@@ -202,7 +202,7 @@ public final class DiscordBot {
             return;
         }
         String playerWord = (playerCount == 1) ? "Player" : "Players";
-        String newName = "[" + playerCount + " " + playerWord + "] " + groupName;
+        String newName = truncateUtf8WithEllipsis("[" + playerCount + " " + playerWord + "] " + groupName, 100);
         new Thread(() -> {
             try {
                 withPtr(null, p -> { _updateDiscordVoiceChannelName(p, newName); return null; });

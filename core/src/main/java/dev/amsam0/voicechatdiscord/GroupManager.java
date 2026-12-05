@@ -47,8 +47,8 @@ public final class GroupManager {
     // Track groups removed before channel creation completes
     public static final Set<UUID> removedBeforeCreation = new HashSet<>();
 
-    // Track last player count for each group to avoid unnecessary renames
-    private static final Map<UUID, Integer> lastPlayerCounts = new ConcurrentHashMap<>();
+    // Track the last rendered state to avoid unnecessary renames.
+    private static final Map<UUID, String> lastChannelStates = new ConcurrentHashMap<>();
     // Periodic VC name updates (Discord rate-limits channel renames to 2 per 10 min).
     // Owned by Core.enable/disable so a plugin reload doesn't leak the timer thread.
     private static java.util.Timer vcUpdateTimer;
@@ -170,9 +170,6 @@ public final class GroupManager {
         int playerCount = (players != null) ? players.size() : 0;
         boolean permanent = isPermanentGroup(groupId);
         if (!permanent && playerCount <= 0) return;
-        Integer lastCount = lastPlayerCounts.get(groupId);
-        if (lastCount != null && lastCount == playerCount) return;
-
         String baseName;
         if (permanent) {
             Core.PermanentBridge bridge = getPermanentBridge(groupId);
@@ -189,8 +186,17 @@ public final class GroupManager {
             }
         }
 
-        bot.updateDiscordVoiceChannelNameAsync(playerCount, baseName);
-        lastPlayerCounts.put(groupId, playerCount);
+        List<String> playerNames = players == null
+            ? List.of()
+            : players.stream().map(platform::getName).sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        String displayName = playerNames.isEmpty()
+            ? baseName
+            : baseName + " — " + String.join(", ", playerNames);
+        String state = playerCount + "\0" + displayName;
+        if (state.equals(lastChannelStates.get(groupId))) return;
+
+        bot.updateDiscordVoiceChannelNameAsync(playerCount, displayName);
+        lastChannelStates.put(groupId, state);
     }
 
     public static void updatePermanentChannelNameForShutdown(DiscordBot bot) {
@@ -199,7 +205,7 @@ public final class GroupManager {
         Core.PermanentBridge bridge = getPermanentBridge(groupId);
         if (bridge == null) return;
         bot.updateDiscordVoiceChannelNameAsync(0, bridge.discordChannelName);
-        lastPlayerCounts.put(groupId, 0);
+        lastChannelStates.put(groupId, "0\0" + bridge.discordChannelName);
     }
 
     private static void syncPermanentGroupVoiceConnection(UUID groupId) {
@@ -303,6 +309,7 @@ public final class GroupManager {
                     bot.getLifecycleLock().unlock();
                 }
                 repopulateGroupPlayers(groupId, group);
+                updateDiscordChannelNameIfNeeded(groupId);
                 processQueuedJoinEvents(groupId, group);
                 syncPermanentGroupVoiceConnection(groupId);
             }, "voicechat-discord: Permanent Group Bot Start").start();
@@ -530,7 +537,7 @@ public final class GroupManager {
         }
         groupBotMap.remove(groupId);
         groupAudioChannels.remove(groupId);
-        lastPlayerCounts.remove(groupId);
+        lastChannelStates.remove(groupId);
     }
 
     public static void clearTrackedState() {
@@ -551,7 +558,7 @@ public final class GroupManager {
         synchronized (removedBeforeCreation) {
             removedBeforeCreation.clear();
         }
-        lastPlayerCounts.clear();
+        lastChannelStates.clear();
         permanentGroupConfigs.clear();
     }
 
@@ -591,6 +598,8 @@ public final class GroupManager {
             String joinMsg = "[<t:" + (System.currentTimeMillis() / 1000) + ":t>] **" + platform.getName(player) + "** joined the group! (" + playerCount + (playerCount == 1 ? " Player" : " Players") + ")";
             bot.sendDiscordTextMessageAsync(joinMsg, true);
         }
+
+        updateDiscordChannelNameIfNeeded(group.getId());
     }
 
     @SuppressWarnings("DataFlowIssue")
@@ -867,6 +876,7 @@ public final class GroupManager {
             }
         }
 
+        updateDiscordChannelNameIfNeeded(groupId);
         syncPermanentGroupVoiceConnection(groupId);
     }
 
